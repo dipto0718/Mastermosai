@@ -20,15 +20,71 @@ export function getModelConfig() {
       effort: effort(process.env.LITTLE_MASTER_EFFORT, "low"),
       maxTokens: 16_000,
     },
+    planner: {
+      model: process.env.PLANNER_MODEL || "claude-opus-5-5",
+      effort: effort(process.env.PLANNER_EFFORT, "medium"),
+      // Non-streaming request: kept at 16k so it stays within the SDK's request timeout.
+      maxTokens: 16_000,
+    },
     /** Server-side refusal fallback. Set MASTERMOSAI_REFUSAL_FALLBACK=off to disable. */
     refusalFallback: process.env.MASTERMOSAI_REFUSAL_FALLBACK !== "off",
   };
 }
 
-/** Demo mode runs scripted personas with no API calls. On automatically when no API key is set. */
-export function isDemoMode() {
-  if (process.env.MASTERMOSAI_DEMO_MODE === "1" || process.env.MASTERMOSAI_DEMO_MODE === "true") return true;
-  return !process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN;
+export type AIStatus = {
+  provider: "claude" | "nvidia";
+  connected: boolean;
+  /** NVIDIA's free API is for testing only: no real students and no personal data. */
+  testMode: boolean;
+  /** Why classes can't start; empty when connected. */
+  message: string;
+};
+
+/**
+ * Which AI runs the teachers. Claude unless AI_PROVIDER=nvidia.
+ * NVIDIA's free terms forbid production use, so it stays off on a live site unless a paid licence is confirmed.
+ */
+export function getAIStatus(): AIStatus {
+  if (process.env.AI_PROVIDER?.trim().toLowerCase() === "nvidia") {
+    const licensed = process.env.NVIDIA_PRODUCTION_LICENSED === "1";
+    const status = { provider: "nvidia" as const, testMode: !licensed };
+    if (!process.env.NVIDIA_API_KEY) {
+      return { ...status, connected: false, message: "The server has no NVIDIA_API_KEY. Add it to .env.local and restart." };
+    }
+    if (process.env.NODE_ENV === "production" && !licensed) {
+      return {
+        ...status,
+        connected: false,
+        message: "NVIDIA's free API is for testing only, so it is switched off on the live site. Use Claude (AI_PROVIDER=claude) for real students.",
+      };
+    }
+    return { ...status, connected: true, message: "" };
+  }
+  const connected = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+  return {
+    provider: "claude",
+    connected,
+    testMode: false,
+    message: connected ? "" : "The server has no ANTHROPIC_API_KEY. Add it to .env.local (or your hosting settings) and restart.",
+  };
+}
+
+function nvidiaReasoning(value: string | undefined): "none" | "low" | "high" {
+  return value === "low" || value === "high" ? value : "none";
+}
+
+export function getNvidiaConfig() {
+  return {
+    apiKey: process.env.NVIDIA_API_KEY ?? "",
+    baseURL: process.env.NVIDIA_BASE_URL || "https://integrate.api.nvidia.com/v1",
+    model: process.env.NVIDIA_MODEL || "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    /** How much the model thinks before answering: none, low or high. Each step up adds 10 to 40 seconds of silence. */
+    reasoning: {
+      little: "none" as const,
+      planner: nvidiaReasoning(process.env.NVIDIA_PLANNER_REASONING),
+      akash: nvidiaReasoning(process.env.NVIDIA_TEACHING_REASONING),
+    },
+  };
 }
 
 export function isSupabaseConfigured() {

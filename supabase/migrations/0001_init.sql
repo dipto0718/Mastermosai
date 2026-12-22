@@ -185,3 +185,11 @@ begin
   end loop;
 end;
 $$;
+
+-- Supabase projects created after 2026-05-30 need explicit grants for the API (PostgREST).
+-- Row Level Security above still limits every student to their own rows.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on
+  public.profiles, public.learner_profiles, public.learner_goals, public.learner_subjects, public.exam_goals,
+  public.conversations, public.messages, public.whiteboards, public.class_notes, public.learner_memories
+  to authenticated;

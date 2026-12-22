@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { LearnerMemory, LearnerProfile, type ClassNotes, type TeachingMode } from "../schemas";
+import { LearnerMemory, LearnerProfile, SavedPlan, type ClassNotes, type StudyPlan, type TeachingMode } from "../schemas";
 import type { Board } from "../whiteboard";
 
 /** Every row read back from the database is validated before use. */
@@ -181,4 +181,33 @@ export async function saveTurn(
     }
   }
   return conversationId;
+}
+
+/* ---------- Study planner ---------- */
+
+const PlanRow = z.object({ plan: z.unknown(), done: z.array(z.string()).nullable(), created_at: z.string() });
+
+export async function loadPlan(db: SupabaseClient, userId: string): Promise<SavedPlan | null> {
+  const { data } = await db.from("study_plans").select("plan, done, created_at").eq("user_id", userId).maybeSingle();
+  const row = PlanRow.safeParse(data);
+  if (!row.success) return null;
+  const saved = SavedPlan.safeParse({ plan: row.data.plan, done: row.data.done ?? [], createdAt: row.data.created_at });
+  return saved.success ? saved.data : null;
+}
+
+export async function savePlan(db: SupabaseClient, userId: string, plan: StudyPlan): Promise<SavedPlan> {
+  const createdAt = new Date().toISOString();
+  const { error } = await db
+    .from("study_plans")
+    .upsert({ user_id: userId, plan, done: [], created_at: createdAt, updated_at: createdAt });
+  if (error) throw error;
+  return { plan, done: [], createdAt };
+}
+
+export async function saveDone(db: SupabaseClient, userId: string, done: string[]) {
+  const { error } = await db
+    .from("study_plans")
+    .update({ done, updated_at: new Date().toISOString() })
+    .eq("user_id", userId);
+  if (error) throw error;
 }

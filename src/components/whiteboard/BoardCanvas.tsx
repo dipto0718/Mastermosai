@@ -1,6 +1,8 @@
 "use client";
 import katex from "katex";
 import { memo, useMemo } from "react";
+import { placeFigure } from "@/lib/figures";
+import { plotGraph } from "@/lib/graph";
 import { BOARD_HEIGHT, BOARD_WIDTH, CHALK_HEX, type BoardElement, type BoardStep, type ChalkColour } from "@/lib/whiteboard";
 
 /** Catmull-Rom spline through the points, as SVG cubic Béziers. */
@@ -114,6 +116,72 @@ function Element({ el, idx, stepKey, animate }: { el: BoardElement; idx: number;
           )}
         </g>
       );
+    case "figure":
+      return (
+        <g>
+          {placeFigure(el, el).map((part, i) => (
+            <Element key={i} el={part as BoardElement} idx={idx + i * 0.22} stepKey={stepKey} animate={animate} />
+          ))}
+        </g>
+      );
+    case "graph": {
+      const plot = plotGraph(el);
+      if (!plot) return null;
+      const [left, right, top, bottom] = [el.x, el.x + el.width, el.y, el.y + el.height];
+      const chalk = CHALK_HEX.white;
+      const small = { fill: chalk, fontSize: 17, fontFamily: "var(--font-kalam), sans-serif", opacity: 0.75 };
+      const markerId = `graph-${stepKey}-${idx}`;
+      return (
+        <g>
+          <defs>
+            <Arrowhead id={markerId} color="white" />
+          </defs>
+          <line x1={left} y1={plot.xAxisY} x2={right} y2={plot.xAxisY} stroke={chalk} markerEnd={`url(#${markerId})`} {...common} strokeWidth={2.5} {...stroke(el.width)} />
+          <line x1={plot.yAxisX} y1={bottom} x2={plot.yAxisX} y2={top} stroke={chalk} markerEnd={`url(#${markerId})`} {...common} strokeWidth={2.5} {...stroke(el.height)} />
+          <g {...fade}>
+            {plot.xMarks.map((m) => (
+              <g key={`x${m.label}`}>
+                <line x1={m.at} y1={plot.xAxisY - 5} x2={m.at} y2={plot.xAxisY + 5} stroke={chalk} strokeWidth={2} />
+                <text x={m.at} y={plot.xAxisY + 23} textAnchor="middle" {...small}>
+                  {m.label}
+                </text>
+              </g>
+            ))}
+            {plot.yMarks.map((m) => (
+              <g key={`y${m.label}`}>
+                <line x1={plot.yAxisX - 5} y1={m.at} x2={plot.yAxisX + 5} y2={m.at} stroke={chalk} strokeWidth={2} />
+                <text x={plot.yAxisX - 10} y={m.at + 6} textAnchor="end" {...small}>
+                  {m.label}
+                </text>
+              </g>
+            ))}
+            <text x={right + 4} y={plot.xAxisY - 10} fill={chalk} fontSize={22} fontFamily="var(--font-kalam), sans-serif">
+              x
+            </text>
+            <text x={plot.yAxisX + 12} y={top + 8} fill={chalk} fontSize={22} fontFamily="var(--font-kalam), sans-serif">
+              y
+            </text>
+          </g>
+          {plot.curves.map((curve, c) => {
+            let len = 0;
+            for (let i = 1; i < curve.length; i++) len += dist(curve[i - 1], curve[i]);
+            return <path key={c} d={polyPath(curve, false)} stroke={CHALK_HEX[el.color]} {...common} {...stroke(len)} />;
+          })}
+          <g {...fade}>
+            {plot.points.map((p, i) => (
+              <g key={i}>
+                <circle cx={p.x} cy={p.y} r={6} fill={CHALK_HEX.pink} />
+                {p.label && (
+                  <text x={p.x + 12} y={p.y - 12} fill={CHALK_HEX.pink} fontSize={21} fontFamily="var(--font-kalam), sans-serif">
+                    {p.label}
+                  </text>
+                )}
+              </g>
+            ))}
+          </g>
+        </g>
+      );
+    }
     case "axes": {
       const [ox, oy] = el.origin;
       const xEnd: [number, number] = [Math.min(BOARD_WIDTH - 10, ox + el.xLength), oy];

@@ -1,15 +1,19 @@
 "use client";
-import { ImagePlus, NotebookPen, Plus, Send, Square, X } from "lucide-react";
+import { CalendarCheck, FileText, ImagePlus, NotebookPen, Plus, Send, Square, X } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { AIStatusBanner, useAIStatus } from "@/components/AIStatusBanner";
 import { Markdown } from "@/components/Markdown";
 import { Logo, PERSONA, PersonaAvatar } from "@/components/Persona";
 import { StudentCanvas } from "@/components/whiteboard/StudentCanvas";
-import { Whiteboard } from "@/components/whiteboard/Whiteboard";
+import { Whiteboard, type BoardItem } from "@/components/whiteboard/Whiteboard";
 import { decodeEvents, type GuideEvent } from "@/lib/events";
 import { guestStore, type StoredTurn } from "@/lib/guest-store";
 import { mergeMemories } from "@/lib/memory";
-import { MODE_LABELS, TEACHING_MODES, type ChatTurn, type LearnerMemory, type LearnerProfile, type TeachingMode } from "@/lib/schemas";
+import { MAX_PDF_DATA_URL, MAX_PDF_PAGES, MODE_LABELS, TEACHING_MODES, type ChatTurn, type LearnerMemory, type LearnerProfile, type TeachingMode } from "@/lib/schemas";
+import { renderPdfPages } from "@/lib/pdf-pages";
+import { readAttachment } from "@/lib/read-attachment";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { Board } from "@/lib/whiteboard";
 import { useIsClient } from "@/lib/use-is-client";
@@ -28,11 +32,21 @@ function suggestions(profile: LearnerProfile | null): string[] {
 }
 
 export default function ClassroomPage() {
-  // Guest data lives in this browser, so the classroom renders after hydration.
-  return useIsClient() ? <Classroom /> : <div className="flex-1" aria-busy="true" />;
+  return (
+    <Suspense fallback={<div className="flex-1" aria-busy="true" />}>
+      <ClassroomGate />
+    </Suspense>
+  );
 }
 
-function Classroom() {
+function ClassroomGate() {
+  // A task from the study planner arrives as ?ask=...; it is prefilled, never sent automatically.
+  const ask = useSearchParams().get("ask")?.slice(0, 2000) ?? "";
+  // Guest data lives in this browser, so the classroom renders after hydration.
+  return useIsClient() ? <Classroom key={ask} initialAsk={ask} /> : <div className="flex-1" aria-busy="true" />;
+}
+
+function Classroom({ initialAsk }: { initialAsk: string }) {
   const [initialRoom] = useState(() => guestStore.getClassroom());
   const [profile, setProfile] = useState<LearnerProfile | null>(() => guestStore.getProfile());
   const [memories, setMemories] = useState<LearnerMemory[]>(() => guestStore.getMemories());
@@ -40,11 +54,17 @@ function Classroom() {
   const [turns, setTurns] = useState<StoredTurn[]>(initialRoom.turns);
   const [conversationId, setConversationId] = useState<string | null>(initialRoom.conversationId);
   const loaded = true;
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(initialAsk);
   const [image, setImage] = useState<string | null>(null);
+  const [imageSource, setImageSource] = useState<"canvas" | "upload">("upload");
+  const [pdf, setPdf] = useState<{ name: string; dataUrl: string; pages?: string[] } | null>(null);
+  const [uploadError, setUploadError] = useState("");
+  const [reading, setReading] = useState(false);
+  const [live, setLive] = useState<{ id: string; board: Board } | null>(null);
+  const liveIdRef = useRef<string | null>(null);
   const [mode, setMode] = useState<TeachingMode | null>(null);
   const [busy, setBusy] = useState(false);
-  const [demo, setDemo] = useState(false);
+  const aiStatus = useAIStatus();
   const [activeBoard, setActiveBoard] = useState(0);
   const [boardPane, setBoardPane] = useState<"teacher" | "mine">("teacher");
   const [mobileTab, setMobileTab] = useState<"chat" | "board">("chat");
@@ -78,6 +98,13 @@ function Classroom() {
   }, [turns, conversationId]);
 
   const boards = useMemo(() => turns.flatMap((t) => t.boards ?? []), [turns]);
+  const boardItems = useMemo<BoardItem[]>(() => {
+    const items: BoardItem[] = turns.flatMap((t) =>
+      (t.boards ?? []).map((board, i) => ({ key: t.boardIds?.[i] ?? `${t.id}:${i}`, board, live: false, startAtEnd: Boolean(t.liveDrawn) })),
+    );
+    if (live) items.push({ key: live.id, board: live.board, live: true, startAtEnd: true });
+    return items;
+  }, [turns, live]);
 
   // Keep the newest message, notes chip included, in view.
   useEffect(() => {
@@ -109,11 +136,39 @@ function Classroom() {
         case "akash_delta":
           updateLast("akash_master", (t) => ({ ...t, text: t.text + e.text }));
           break;
-        case "board":
-          updateLast("akash_master", (t) => ({ ...t, boards: [...(t.boards ?? []), e.board] }));
+        case "board_live":
+          if (liveIdRef.current !== e.id) {
+            // Akash Master just picked up the chalk: bring the board into view.
+            liveIdRef.current = e.id;
+            setActiveBoard(boardCount.n);
+            setBoardPane("teacher");
+            if (mobileTabRef.current === "chat") {
+              setMobileTab("board");
+              setNewBoardDot(false);
+            }
+          }
+          setLive({ id: e.id, board: e.board });
+          break;
+        case "board": {
+          const wasLive = liveIdRef.current === e.id;
+          updateLast("akash_master", (t) => ({
+            ...t,
+            boards: [...(t.boards ?? []), e.board],
+            boardIds: [...(t.boardIds ?? (t.boards ?? []).map((_, i) => `${t.id}:${i}`)), e.id],
+            liveDrawn: t.liveDrawn || wasLive,
+          }));
+          liveIdRef.current = null;
+          setLive(null);
           setActiveBoard(boardCount.n++);
           setBoardPane("teacher");
-          if (mobileTabRef.current === "chat") setNewBoardDot(true);
+          if (!wasLive && mobileTabRef.current === "chat") setNewBoardDot(true);
+          break;
+        }
+        case "board_discard":
+          if (liveIdRef.current === e.id) {
+            liveIdRef.current = null;
+            setLive(null);
+          }
           break;
         case "akash_end":
           updateLast("akash_master", (t) => ({ ...t, text: e.text, boardTitles: e.boardTitles }));
@@ -139,25 +194,31 @@ function Classroom() {
     [signedIn, updateLast],
   );
 
-  async function send(text: string, attached: string | null = image) {
-    const message = text.trim() || (attached ? "Please check my working on the board." : "");
+  async function send(text: string, attached: string | null = image, source: "canvas" | "upload" = imageSource, sheet = pdf) {
+    const fallback =
+      sheet || (attached && source === "upload") ? "Please solve this problem step by step." : attached ? "Please check my working on the board." : "";
+    const message = text.trim() || fallback;
     if (!message || busy) return;
     const history: ChatTurn[] = turns.map((t) => ({ speaker: t.speaker, text: t.text, boardTitles: t.boardTitles }));
-    setTurns((ts) => [...ts, { id: uid(), speaker: "student", text: message, imageThumb: attached ?? undefined }]);
+    setTurns((ts) => [...ts, { id: uid(), speaker: "student", text: message, imageThumb: attached ?? undefined, pdfName: sheet?.name }]);
     setInput("");
     setImage(null);
+    setPdf(null);
+    setUploadError("");
+    liveIdRef.current = null;
+    setLive(null);
     setBusy(true);
     const controller = new AbortController();
     abortRef.current = controller;
     const boardCount = { n: boards.length };
+    let picturesDown = false;
     try {
       const res = await fetch("/api/guide", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message, history, mode, profile, memories: signedIn ? [] : memories, image: attached, conversationId }),
+        body: JSON.stringify({ message, history, mode, profile, memories: signedIn ? [] : memories, image: attached, imageSource: source, pdf: sheet, conversationId }),
         signal: controller.signal,
       });
-      setDemo(res.headers.get("X-Mastermosai-Demo") === "1");
       if (!res.ok || !res.body) {
         const err = (await res.json().catch(() => null)) as { error?: string } | null;
         handleEvent({ type: "error", message: err?.error ?? "I couldn't reach the classroom. Please try again." }, boardCount);
@@ -171,7 +232,10 @@ function Classroom() {
         buffer += value;
         const { events, rest } = decodeEvents(buffer);
         buffer = rest;
-        events.forEach((ev) => handleEvent(ev, boardCount));
+        for (const ev of events) {
+          if (ev.type === "error" && ev.code === "pictures") picturesDown = true;
+          else handleEvent(ev, boardCount);
+        }
       }
     } catch (err) {
       if (!(err instanceof DOMException && err.name === "AbortError")) {
@@ -180,6 +244,30 @@ function Classroom() {
     } finally {
       setBusy(false);
       abortRef.current = null;
+      liveIdRef.current = null;
+      setLive(null);
+    }
+    if (picturesDown) await readHere(text.trim(), attached, source, sheet);
+  }
+
+  /** The AI can't open pictures right now: read the problem on this device and let the student check it before sending. */
+  async function readHere(typed: string, attached: string | null, source: "canvas" | "upload", sheet: typeof pdf) {
+    const say = (words: string) => setTurns((ts) => [...ts, { id: uid(), speaker: "little_master", text: words }]);
+    if (source === "canvas" && !sheet) {
+      say("Akash Master can't look at drawings just now. Please type what you drew or the step you're stuck on, and he'll help.");
+      return;
+    }
+    setReading(true);
+    try {
+      const words = await readAttachment({ image: attached, pdf: sheet?.dataUrl ?? null, language: profile?.language });
+      if (!words) throw new Error("nothing readable");
+      setInput([typed, words].filter(Boolean).join("\n\n").slice(0, 8000));
+      say("Akash Master can't open pictures just now, so I read yours right here on your device. The words are in the message box: please correct anything I got wrong, especially numbers and signs, then press send.");
+    } catch {
+      setInput(typed);
+      say("Akash Master can't open pictures just now, and I couldn't read this one clearly myself. Please type the problem and he'll solve it.");
+    } finally {
+      setReading(false);
     }
   }
 
@@ -188,21 +276,59 @@ function Classroom() {
     setTurns([]);
     setConversationId(null);
     setActiveBoard(0);
+    liveIdRef.current = null;
+    setLive(null);
     guestStore.clearClassroom();
   }
 
   function onPickFile(file: File | undefined) {
-    if (!file || !/^image\/(png|jpeg|webp)$/.test(file.type)) return;
+    setUploadError("");
+    if (!file) return;
+    if (file.type === "application/pdf") {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = String(reader.result);
+        if (dataUrl.length > MAX_PDF_DATA_URL) {
+          setUploadError("That PDF is too big. Please upload one under 3 MB, or a photo of just the problem.");
+          return;
+        }
+        const name = file.name.slice(0, 200);
+        if (aiStatus?.provider !== "nvidia") {
+          setImage(null);
+          setPdf({ name, dataUrl });
+          return;
+        }
+        // NVIDIA can't read PDFs, so its pages travel as images.
+        try {
+          const { pages, total } = await renderPdfPages(dataUrl);
+          setImage(null);
+          setPdf({ name, dataUrl, pages });
+          if (total > MAX_PDF_PAGES) setUploadError(`Only the first ${MAX_PDF_PAGES} of ${total} pages will be read.`);
+        } catch {
+          setUploadError("Sorry, that PDF could not be opened. Please upload a photo of the problem.");
+        }
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+    if (!file.type.startsWith("image/")) {
+      setUploadError("Please upload a photo (JPG, PNG) or a PDF of the problem.");
+      return;
+    }
+    // Photos are shrunk and converted to JPEG so they travel light and any phone format works.
     const img = new Image();
     img.onload = () => {
-      const scale = Math.min(1, 1200 / Math.max(img.width, img.height));
+      const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
       const c = document.createElement("canvas");
       c.width = Math.round(img.width * scale);
       c.height = Math.round(img.height * scale);
       c.getContext("2d")?.drawImage(img, 0, 0, c.width, c.height);
+      setPdf(null);
       setImage(c.toDataURL("image/jpeg", 0.85));
+      setImageSource("upload");
       URL.revokeObjectURL(img.src);
     };
+    img.onerror = () => setUploadError("Sorry, that photo could not be opened. Please try a JPG or PNG.");
     img.src = URL.createObjectURL(file);
   }
 
@@ -217,13 +343,13 @@ function Classroom() {
       </div>
       <div className="min-h-0 flex-1">
         {boardPane === "teacher" ? (
-          <Whiteboard boards={boards} activeIndex={Math.min(activeBoard, Math.max(0, boards.length - 1))} onSelect={setActiveBoard} />
+          <Whiteboard items={boardItems} activeIndex={Math.min(activeBoard, Math.max(0, boardItems.length - 1))} onSelect={setActiveBoard} />
         ) : (
           <StudentCanvas
             disabled={busy}
             onSend={(url) => {
               setMobileTab("chat");
-              void send(input, url);
+              void send(input, url, "canvas", null);
             }}
           />
         )}
@@ -233,19 +359,21 @@ function Classroom() {
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+      <header className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-3 py-2">
         <Link href="/" aria-label="Mastermosai home">
           <Logo className="text-lg" />
         </Link>
-        {demo && <span className="whitespace-nowrap rounded-full bg-little-soft px-2 py-0.5 text-xs text-little" title="Scripted personas, no API key">Demo</span>}
         <div className="ml-auto flex items-center gap-1">
           {busy && (
-            <button onClick={() => abortRef.current?.abort()} className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-sm">
-              <Square size={14} /> Stop
+            <button onClick={() => abortRef.current?.abort()} aria-label="Stop" title="Stop" className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-sm">
+              <Square size={14} /> <span className="hidden sm:inline">Stop</span>
             </button>
           )}
-          <button onClick={newClass} className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-sm hover:bg-surface-2">
-            <Plus size={14} /> New class
+          <Link href="/planner" className="flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-sm hover:bg-surface-2" title="Study planner">
+            <CalendarCheck size={15} /> <span className="hidden sm:inline">Planner</span>
+          </Link>
+          <button onClick={newClass} aria-label="New class" title="New class" className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-sm hover:bg-surface-2">
+            <Plus size={14} /> <span className="hidden sm:inline">New class</span>
           </button>
           {!signedIn && (
             <Link href="/login?next=/classroom" className="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-sm text-muted hover:bg-surface-2">
@@ -255,6 +383,7 @@ function Classroom() {
         </div>
       </header>
 
+      <AIStatusBanner status={aiStatus} />
       <div className="flex shrink-0 border-b border-border md:hidden" role="tablist" aria-label="Classroom view">
         {(["chat", "board"] as const).map((t) => (
           <button
@@ -308,12 +437,8 @@ function Classroom() {
                 }
               }} />
             ))}
-            {busy && turns[turns.length - 1]?.speaker === "student" && (
-              <div className="flex items-center gap-2 pl-12 text-muted" aria-label="Little Master is thinking">
-                <span className="typing-dot h-2 w-2 rounded-full bg-little" />
-                <span className="typing-dot h-2 w-2 rounded-full bg-little" />
-                <span className="typing-dot h-2 w-2 rounded-full bg-little" />
-              </div>
+            {((busy && turns[turns.length - 1]?.speaker === "student") || reading) && (
+              <Thinking key={reading ? "reading" : "thinking"} words={reading ? "Reading your problem on this device..." : ""} />
             )}
             {loaded && turns.length === 0 && (
               <div className="flex flex-wrap gap-2 pl-12">
@@ -334,10 +459,21 @@ function Classroom() {
                 <ModeChip key={m} label={MODE_LABELS[m]} on={mode === m} onClick={() => setMode(m)} />
               ))}
             </div>
+            {uploadError && <p className="mb-2 text-sm text-red-600 dark:text-red-400">{uploadError}</p>}
+            {pdf && (
+              <div className="mb-2 flex items-center gap-2 text-sm">
+                <span className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5">
+                  <FileText size={15} /> {pdf.name}
+                </span>
+                <button onClick={() => setPdf(null)} aria-label="Remove PDF" className="rounded-md p-1 hover:bg-surface-2">
+                  <X size={16} />
+                </button>
+              </div>
+            )}
             {image && (
               <div className="mb-2 flex items-center gap-2">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={image} alt="Attached drawing" className="h-14 rounded-md border border-border" />
+                <img src={image} alt="Attached problem or drawing" className="h-14 rounded-md border border-border" />
                 <button onClick={() => setImage(null)} aria-label="Remove attachment" className="rounded-md p-1 hover:bg-surface-2">
                   <X size={16} />
                 </button>
@@ -350,10 +486,10 @@ function Classroom() {
               }}
               className="flex items-end gap-2"
             >
-              <button type="button" onClick={() => fileRef.current?.click()} aria-label="Attach a photo" title="Attach a photo of your work" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border hover:bg-surface-2">
+              <button type="button" onClick={() => fileRef.current?.click()} aria-label="Upload a problem (photo or PDF)" title="Upload a problem: photo or PDF" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border hover:bg-surface-2">
                 <ImagePlus size={18} />
               </button>
-              <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => { onPickFile(e.target.files?.[0]); e.target.value = ""; }} />
+              <input ref={fileRef} type="file" accept="image/*,application/pdf" className="hidden" onChange={(e) => { onPickFile(e.target.files?.[0]); e.target.value = ""; }} />
               <textarea
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -365,11 +501,11 @@ function Classroom() {
                 }}
                 rows={1}
                 maxLength={8000}
-                placeholder="Ask Little Master anything..."
+                placeholder="Ask a doubt, or upload a problem..."
                 aria-label="Your message"
                 className="max-h-40 min-h-11 flex-1 resize-none rounded-xl border border-border bg-surface px-3 py-2.5"
               />
-              <button type="submit" disabled={busy || (!input.trim() && !image)} aria-label="Send" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-akash text-white disabled:opacity-40">
+              <button type="submit" disabled={busy || (!input.trim() && !image && !pdf)} aria-label="Send" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-akash text-white disabled:opacity-40">
                 <Send size={18} />
               </button>
             </form>
@@ -378,6 +514,23 @@ function Classroom() {
 
         <section className={`${mobileTab === "board" ? "flex" : "hidden"} min-h-0 w-full flex-col p-3 md:flex md:flex-1`}>{boardPanel}</section>
       </div>
+    </div>
+  );
+}
+
+/** Three dots, and after a few seconds a word so a slow answer doesn't look like a broken one. */
+function Thinking({ words }: { words: string }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setSlow(true), 8000);
+    return () => window.clearTimeout(t);
+  }, []);
+  return (
+    <div className="flex items-center gap-2 pl-12 text-sm text-muted" role="status" aria-label={words || "Little Master is thinking"}>
+      <span className="typing-dot h-2 w-2 rounded-full bg-little" />
+      <span className="typing-dot h-2 w-2 rounded-full bg-little" />
+      <span className="typing-dot h-2 w-2 rounded-full bg-little" />
+      {words || (slow && "Taking a little longer than usual...")}
     </div>
   );
 }
@@ -394,9 +547,14 @@ function Turn({ turn, streaming, onBoard }: { turn: StoredTurn; streaming: boole
   if (turn.speaker === "student") {
     return (
       <div className="flex flex-col items-end gap-1">
+        {turn.pdfName && (
+          <span className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm">
+            <FileText size={15} /> {turn.pdfName}
+          </span>
+        )}
         {turn.imageThumb && (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={turn.imageThumb} alt="Your drawing" className="max-h-32 rounded-lg border border-border" />
+          <img src={turn.imageThumb} alt="Your problem or drawing" className="max-h-32 rounded-lg border border-border" />
         )}
         <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-student-soft px-4 py-2.5">{turn.text}</div>
       </div>

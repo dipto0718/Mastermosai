@@ -18,29 +18,49 @@ function usePrefersReducedMotion() {
   return reduced;
 }
 
-/** Akash Master's chalkboard: steps play automatically; Previous, Play/Replay, Next and full screen. */
-export function Whiteboard({ boards, activeIndex, onSelect }: { boards: Board[]; activeIndex: number; onSelect: (i: number) => void }) {
-  const board = boards[activeIndex];
-  // Keyed so a new board starts from the first step and plays.
-  return <BoardPlayer key={`${activeIndex}:${board?.title ?? ""}`} boards={boards} activeIndex={activeIndex} onSelect={onSelect} />;
+export type BoardItem = {
+  /** Stable across the live drawing and the final board, so the player isn't remounted. */
+  key: string;
+  board: Board;
+  /** Still being drawn by Akash Master. */
+  live: boolean;
+  /** Was drawn live: open it at the last step instead of replaying. */
+  startAtEnd: boolean;
+};
+
+/** Akash Master's chalkboard: steps play automatically; Previous, Play/Replay, Next and full screen. Live boards fill in as he draws. */
+export function Whiteboard({ items, activeIndex, onSelect }: { items: BoardItem[]; activeIndex: number; onSelect: (i: number) => void }) {
+  const item = items[activeIndex];
+  return <BoardPlayer key={item?.key ?? "empty"} items={items} activeIndex={activeIndex} onSelect={onSelect} />;
 }
 
-function BoardPlayer({ boards, activeIndex, onSelect }: { boards: Board[]; activeIndex: number; onSelect: (i: number) => void }) {
-  const board = boards[activeIndex];
-  const [step, setStep] = useState(0);
-  const [playRequested, setPlaying] = useState(true);
+function BoardPlayer({ items, activeIndex, onSelect }: { items: BoardItem[]; activeIndex: number; onSelect: (i: number) => void }) {
+  const item = items[activeIndex];
+  const board = item?.board;
+  const live = Boolean(item?.live);
+  const total = board?.steps.length ?? 0;
+  // While following, the player shows the newest step: during live drawing and right after it.
+  const [following, setFollowing] = useState(() => Boolean(item?.live || item?.startAtEnd));
+  const [stepState, setStep] = useState(0);
+  const [playRequested, setPlaying] = useState(() => !(item?.live || item?.startAtEnd));
   const [fullscreen, setFullscreen] = useState<"off" | "native" | "css">("off");
   const frameRef = useRef<HTMLDivElement>(null);
   const reduced = usePrefersReducedMotion();
-  const total = board?.steps.length ?? 0;
 
-  const playing = playRequested && step < total - 1;
+  const step = following || live ? Math.max(0, total - 1) : Math.min(stepState, Math.max(0, total - 1));
+  const playing = !live && !following && playRequested && step < total - 1;
 
   useEffect(() => {
     if (!playing) return;
     const t = window.setTimeout(() => setStep((s) => Math.min(s + 1, total - 1)), STEP_MS);
     return () => window.clearTimeout(t);
   }, [playing, step, total]);
+
+  const goTo = (n: number) => {
+    setFollowing(false);
+    setPlaying(false);
+    setStep(Math.max(0, Math.min(total - 1, n)));
+  };
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === frameRef.current ? "native" : "off");
@@ -75,7 +95,7 @@ function BoardPlayer({ boards, activeIndex, onSelect }: { boards: Board[]; activ
           <div className="absolute inset-0 flex items-center justify-center p-6 text-center font-chalk text-xl text-[#f4f1e8]/70">
             Akash Master&apos;s board.
             <br />
-            When a drawing helps, it appears here.
+            Ask a doubt and watch him solve it here, live.
           </div>
         </div>
       </div>
@@ -88,11 +108,11 @@ function BoardPlayer({ boards, activeIndex, onSelect }: { boards: Board[]; activ
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
-      {boards.length > 1 && (
-        <div className="flex gap-1 overflow-x-auto pb-1" role="tablist" aria-label="Boards in this class">
-          {boards.map((b, i) => (
+      {items.length > 1 && (
+        <div className="no-scrollbar flex gap-1 overflow-x-auto pb-1" role="tablist" aria-label="Boards in this class">
+          {items.map(({ board: b, key }, i) => (
             <button
-              key={i}
+              key={key}
               role="tab"
               aria-selected={i === activeIndex}
               onClick={() => onSelect(i)}
@@ -109,35 +129,43 @@ function BoardPlayer({ boards, activeIndex, onSelect }: { boards: Board[]; activ
       >
         <div className="flex items-center justify-between px-3 pt-2 text-[#f4f1e8]">
           <h2 className="truncate font-chalk text-lg">{board.title}</h2>
-          <span className="shrink-0 text-xs opacity-70" aria-live="polite">
-            Step {step + 1} of {total}
-          </span>
+          {live ? (
+            <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-2 py-0.5 text-xs" aria-live="polite">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-[#f6a5c0]" /> Drawing live
+            </span>
+          ) : (
+            <span className="shrink-0 text-xs opacity-70" aria-live="polite">
+              Step {step + 1} of {total}
+            </span>
+          )}
         </div>
         <div className="relative min-h-0 flex-1">
           <div className="absolute inset-0 flex items-center justify-center">
             <div className="aspect-[5/3] max-h-full w-full">
-              <BoardCanvas steps={board.steps} upTo={step} boardKey={`${activeIndex}`} animate={!reduced} />
+              <BoardCanvas steps={board.steps} upTo={step} boardKey={item.key} animate={!reduced} />
             </div>
           </div>
         </div>
         <p className="min-h-[2.5rem] px-3 pb-1 text-sm text-[#f4f1e8]/90">{board.steps[step]?.caption}</p>
         <div className="flex items-center justify-center gap-1 border-t border-white/10 px-2 py-1.5 text-[#f4f1e8]">
-          <BoardButton label="Previous step" onClick={() => { setPlaying(false); setStep((s) => Math.max(0, s - 1)); }} disabled={step === 0}>
+          <BoardButton label="Previous step" onClick={() => goTo(step - 1)} disabled={live || step === 0}>
             <ChevronLeft size={18} />
           </BoardButton>
           <BoardButton
             label={playing ? "Pause" : atEnd ? "Replay" : "Play"}
+            disabled={live}
             onClick={() => {
               if (playing) setPlaying(false);
               else {
-                if (atEnd) setStep(0);
+                setFollowing(false);
+                setStep(atEnd ? 0 : step);
                 setPlaying(true);
               }
             }}
           >
             {playing ? <Pause size={18} /> : atEnd ? <RotateCcw size={18} /> : <Play size={18} />}
           </BoardButton>
-          <BoardButton label="Next step" onClick={() => { setPlaying(false); setStep((s) => Math.min(total - 1, s + 1)); }} disabled={atEnd}>
+          <BoardButton label="Next step" onClick={() => goTo(step + 1)} disabled={live || atEnd}>
             <ChevronRight size={18} />
           </BoardButton>
           <div className="mx-1 h-5 w-px bg-white/20" />

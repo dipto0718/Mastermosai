@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { BoardCanvas } from "@/components/whiteboard/BoardCanvas";
 import { Logo, PersonaAvatar } from "@/components/Persona";
-import { PYTHAGORAS_BOARD } from "@/lib/personas/demo";
+import { PYTHAGORAS_BOARD } from "@/lib/sample-board";
 
 const STEPS = [
   { title: "You ask", body: "Type a doubt in English, Hindi, Bengali, Hinglish or Banglish, or draw your working." },
@@ -16,6 +16,9 @@ export default function Home() {
       <header className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
         <Logo className="text-xl" />
         <nav className="flex items-center gap-2 text-sm">
+          <Link href="/planner" className="hidden rounded-lg px-3 py-2 hover:bg-surface-2 sm:inline">
+            Study planner
+          </Link>
           <Link href="/login" className="rounded-lg px-3 py-2 hover:bg-surface-2">
             Sign in
           </Link>

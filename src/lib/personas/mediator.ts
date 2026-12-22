@@ -1,64 +1,56 @@
 import "server-only";
-import Anthropic from "@anthropic-ai/sdk";
-import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
-import { z } from "zod";
-import { getModelConfig } from "../config";
+import { partialParse } from "@anthropic-ai/sdk/_vendor/partial-json-parser/parser";
+import { aiErrorKind, getAI, isApiError } from "../ai";
+import type { ChatMessage, Part, ToolSpec, TurnEnd } from "../ai/types";
+import { getAIStatus } from "../config";
 import type { GuideEvent } from "../events";
-import { buildLearnerContext, historyToMessages } from "../learner-context";
-import { ClassNotes, MODE_LABELS, RouterDecision, type GuideRequest } from "../schemas";
-import { Board, validateBoard, WHITEBOARD_TOOL_DESCRIPTION, type Board as BoardT } from "../whiteboard";
+import { buildLearnerContext, historyToMessages, withoutPersonalDetails } from "../learner-context";
+import { checkNotes } from "../memory";
+import { type Picture, pictureFor } from "../pictures";
+import { type ClassNotes, MODE_LABELS, NotesDraft, RouterDecision, type GuideRequest } from "../schemas";
+import {
+  countElements,
+  inLanguage,
+  liveBoardFromPartial,
+  validateBoard,
+  WHITEBOARD_TOOL_DESCRIPTION,
+  WHITEBOARD_TOOL_SCHEMA,
+  type Board as BoardT,
+} from "../whiteboard";
 import { AKASH_MASTER_PROMPT, LITTLE_MASTER_NOTES_PROMPT, LITTLE_MASTER_PROMPT } from "./prompts";
 
-type Msg = Anthropic.Beta.BetaMessageParam;
-type SystemBlocks = Anthropic.Beta.BetaTextBlockParam[];
-
-const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 const MAX_BOARD_ROUNDS = 4;
 
-const WHITEBOARD_TOOL: Anthropic.Beta.BetaTool = {
+const WHITEBOARD_TOOL: ToolSpec = {
   name: "draw_on_whiteboard",
   description: WHITEBOARD_TOOL_DESCRIPTION,
-  eager_input_streaming: true,
-  input_schema: z.toJSONSchema(Board, { io: "input", target: "draft-2020-12" }) as Anthropic.Beta.BetaTool.InputSchema,
+  schema: WHITEBOARD_TOOL_SCHEMA,
 };
 
-let client: Anthropic | null = null;
-function getClient() {
-  client ??= new Anthropic();
-  return client;
-}
-
-function fallbackParams() {
-  return getModelConfig().refusalFallback
-    ? { betas: [FALLBACK_BETA] as Anthropic.Beta.AnthropicBeta[], fallbacks: "default" as const }
-    : {};
-}
-
-/** Persona prompt then learner context: two cache breakpoints, identical across turns for a student. */
-function systemBlocks(persona: string, learnerContext: string): SystemBlocks {
-  return [
-    { type: "text", text: persona, cache_control: { type: "ephemeral" } },
-    { type: "text", text: learnerContext, cache_control: { type: "ephemeral" } },
-  ];
-}
-
-function studentContent(req: GuideRequest): Anthropic.Beta.BetaContentBlockParam[] {
-  const blocks: Anthropic.Beta.BetaContentBlockParam[] = [];
+function studentContent(req: GuideRequest): Part[] {
+  const parts: Part[] = [];
+  const notes: string[] = [];
+  if (req.pdf) {
+    parts.push({ type: "pdf", name: req.pdf.name, data: req.pdf.dataUrl.slice(req.pdf.dataUrl.indexOf(",") + 1), pages: req.pdf.pages });
+    notes.push(`[The student uploaded a problem sheet: ${req.pdf.name}]`);
+  }
   if (req.image) {
     const match = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(req.image);
     if (match) {
-      blocks.push({
-        type: "image",
-        source: { type: "base64", media_type: match[1] as "image/png" | "image/jpeg" | "image/webp", data: match[2] },
-      });
+      parts.push({ type: "image", mediaType: match[1] as "image/png" | "image/jpeg" | "image/webp", data: match[2] });
+      notes.push(
+        req.imageSource === "upload"
+          ? "[The student uploaded a photo of a problem.]"
+          : "[The student attached a drawing from their canvas.]",
+      );
     }
   }
-  blocks.push({ type: "text", text: req.image ? `${req.message}\n\n[The student attached a drawing from their canvas.]` : req.message });
-  return blocks;
+  parts.push({ type: "text", text: notes.length ? `${req.message}\n\n${notes.join("\n")}` : req.message });
+  return parts;
 }
 
-function baseMessages(req: GuideRequest): Msg[] {
-  const msgs: Msg[] = historyToMessages(req.history);
+function baseMessages(req: GuideRequest): ChatMessage[] {
+  const msgs: ChatMessage[] = historyToMessages(req.history);
   const content = studentContent(req);
   const last = msgs[msgs.length - 1];
   if (last && last.role === "user") {
@@ -79,33 +71,35 @@ const DEFAULT_BRIEFING = (req: GuideRequest): NonNullable<RouterDecision["briefi
 
 /** Step 1: Little Master routes the message. */
 async function route(req: GuideRequest, learnerContext: string): Promise<RouterDecision | null> {
-  const cfg = getModelConfig().little;
   const messages = baseMessages(req);
   if (req.mode) {
     messages.push({ role: "system", content: `The student picked the ${MODE_LABELS[req.mode]} teaching mode.` });
   }
-  const response = await getClient().beta.messages.parse({
-    model: cfg.model,
-    max_tokens: cfg.maxTokens,
-    output_config: { effort: cfg.effort, format: betaZodOutputFormat(RouterDecision) },
-    system: systemBlocks(LITTLE_MASTER_PROMPT, learnerContext),
+  const decision = await getAI().json({
+    role: "little",
+    system: [LITTLE_MASTER_PROMPT, learnerContext],
     messages,
-    ...fallbackParams(),
+    name: "router_decision",
+    schema: RouterDecision,
   });
-  if (response.stop_reason === "refusal" || !response.parsed_output) return null;
-  const decision = response.parsed_output;
+  if (!decision) return null;
   if (decision.route === "akash_master" && !decision.briefing) return { ...decision, briefing: DEFAULT_BRIEFING(req) };
   return decision;
 }
 
-function briefingText(b: NonNullable<RouterDecision["briefing"]>): string {
+const pictureName = (p: Picture) => (p === "graph" ? `graph element` : `figure element named "${p}"`);
+const hasPicture = (board: BoardT, p: Picture) =>
+  board.steps.some((s) => s.elements.some((e) => (p === "graph" ? e.type === "graph" : e.type === "figure" && e.name === p)));
+
+function briefingText(b: NonNullable<RouterDecision["briefing"]>, picture: Picture | null): string {
   return [
     "Briefing from Little Master for this lesson:",
     `- Mode: ${MODE_LABELS[b.mode]}`,
     `- Topic: ${b.topic}`,
     `- What the student needs: ${b.studentNeeds}`,
     `- Focus: ${b.focus}`,
-    `- Whiteboard: ${b.shouldDraw ? "a drawing would help here" : "only draw if it clearly helps"}`,
+    `- Whiteboard: ${b.shouldDraw ? "draw the working live on the board, step by step" : "probably not needed, but draw if there is any working"}`,
+    ...(picture ? [`- Start step 1 of the board with the ready-made ${pictureName(picture)}, filled in with this question's values`] : []),
   ].join("\n");
 }
 
@@ -119,45 +113,66 @@ async function* teach(
   briefing: NonNullable<RouterDecision["briefing"]>,
   signal: AbortSignal,
 ): AsyncGenerator<GuideEvent, { text: string; boards: BoardT[] }> {
-  const cfg = getModelConfig().akash;
-  const messages: Msg[] = [...baseMessages(req), { role: "system", content: briefingText(briefing) }];
+  const picture = pictureFor(req.message, briefing.topic);
+  const lesson = getAI().startLesson({
+    role: "akash",
+    system: [AKASH_MASTER_PROMPT, learnerContext],
+    messages: [...baseMessages(req), { role: "system", content: briefingText(briefing, picture) }],
+    tools: [WHITEBOARD_TOOL],
+    signal,
+  });
   const boards: BoardT[] = [];
   let text = "";
-  let jsonRetries = 0;
+  let retries = 0;
+  let reminded = false;
 
   for (let round = 0; round < MAX_BOARD_ROUNDS + 1; round++) {
-    const allowTools = round < MAX_BOARD_ROUNDS;
-    const stream = getClient().beta.messages.stream(
-      {
-        model: cfg.model,
-        max_tokens: cfg.maxTokens,
-        output_config: { effort: cfg.effort },
-        system: systemBlocks(AKASH_MASTER_PROMPT, learnerContext),
-        tools: [WHITEBOARD_TOOL],
-        tool_choice: allowTools ? { type: "auto" } : { type: "none" },
-        messages,
-        ...fallbackParams(),
-      },
-      { signal },
-    );
-
-    let message: Anthropic.Beta.BetaMessage;
+    const textBefore = text;
+    // Live drawing: the board input streams in and is shown element by element. Counts what is on screen per board.
+    const drawing = new Map<string, number>();
+    let end: TurnEnd;
     try {
-      for await (const event of stream) {
-        if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-          text += event.delta.text;
-          yield { type: "akash_delta", text: event.delta.text };
+      const stream = lesson.next(round < MAX_BOARD_ROUNDS);
+      for (;;) {
+        const step = await stream.next();
+        if (step.done) {
+          end = step.value;
+          break;
+        }
+        const part = step.value;
+        if (part.type === "text") {
+          text += part.text;
+          yield { type: "akash_delta", text: part.text };
+          continue;
+        }
+        let partial: unknown;
+        try {
+          partial = partialParse(part.json);
+        } catch {
+          continue;
+        }
+        const live = liveBoardFromPartial(partial);
+        const count = countElements(live);
+        if (live && count > (drawing.get(part.id) ?? 0)) {
+          drawing.set(part.id, count);
+          yield { type: "board_live", id: part.id, board: inLanguage(live, req.profile?.language) };
         }
       }
-      message = await stream.finalMessage();
-      jsonRetries = 0;
+      retries = 0;
     } catch (err) {
-      // Re-issue only for unparseable tool input or a dropped connection; API errors propagate.
-      if (err instanceof Anthropic.APIError || signal.aborted || jsonRetries++ >= 2) throw err;
+      for (const id of drawing.keys()) yield { type: "board_discard", id };
+      // Run the round again only for unparseable tool input or a dropped connection; API errors propagate.
+      if (isApiError(err) || signal.aborted || retries++ >= 2) throw err;
+      text = textBefore; // akash_end replaces what was streamed, so nothing stays doubled
       continue;
     }
 
-    if (message.stop_reason === "refusal") {
+    if (end.stop !== "tool_use") {
+      // A refusal or truncation can cut a board off mid-input: never leave it up.
+      for (const id of drawing.keys()) yield { type: "board_discard", id };
+    }
+
+    if (end.stop === "refusal") {
       if (!text.trim()) {
         text = REFUSED_LESSON;
         yield { type: "akash_delta", text };
@@ -165,26 +180,38 @@ async function* teach(
       break;
     }
 
-    const toolUses = message.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
-    if (toolUses.length === 0 || message.stop_reason !== "tool_use") break;
+    if (end.stop !== "tool_use") break;
 
-    messages.push({ role: "assistant", content: message.content as Anthropic.Beta.BetaContentBlockParam[] });
-    const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
-    for (const use of toolUses) {
-      const checked = use.name === WHITEBOARD_TOOL.name ? validateBoard(use.input) : { ok: false as const, error: `Unknown tool ${use.name}` };
+    const results: { id: string; content: string; isError: boolean }[] = [];
+    for (const use of end.toolUses) {
+      let checked: ReturnType<typeof validateBoard> =
+        use.name === WHITEBOARD_TOOL.name ? validateBoard(use.input) : { ok: false, error: `Unknown tool ${use.name}` };
+      if (checked.ok && !reminded && !boards.length && picture && !hasPicture(checked.board, picture)) {
+        // Once only: an exact picture is worth one redraw, but not a lesson without a board.
+        reminded = true;
+        checked = { ok: false, error: `Nothing was shown to the student. Draw it again with the ready-made ${pictureName(picture)} as the first element of step 1, instead of drawing it by hand.` };
+      }
       if (checked.ok) {
-        boards.push(checked.board);
-        yield { type: "board", board: checked.board };
+        const board = inLanguage(checked.board, req.profile?.language);
+        if (boards.some((b) => JSON.stringify(b.steps) === JSON.stringify(board.steps))) {
+          if (drawing.has(use.id)) yield { type: "board_discard", id: use.id };
+          results.push({ id: use.id, isError: false, content: "That board is already showing. Don't draw it again; explain it in the chat." });
+          continue;
+        }
+        boards.push(board);
+        yield { type: "board", id: use.id, board };
         results.push({
-          type: "tool_result",
-          tool_use_id: use.id,
-          content: `Shown to the student: "${checked.board.title}" (${checked.board.steps.length} steps). Now explain it in the chat.`,
+          id: use.id,
+          isError: false,
+          content: `Shown to the student: "${checked.board.title}" (${checked.board.steps.length} steps).${checked.dropped.length ? ` Left out, so don't refer to them: ${checked.dropped.join("; ")}.` : ""} Now explain it in the chat.`,
         });
       } else {
-        results.push({ type: "tool_result", tool_use_id: use.id, is_error: true, content: checked.error });
+        console.warn("Board sent back to be redrawn:", checked.error);
+        if (drawing.has(use.id)) yield { type: "board_discard", id: use.id };
+        results.push({ id: use.id, isError: true, content: checked.error });
       }
     }
-    messages.push({ role: "user", content: results });
+    lesson.addToolResults(results);
     if (text && !text.endsWith("\n")) {
       text += "\n\n";
       yield { type: "akash_delta", text: "\n\n" };
@@ -199,36 +226,37 @@ async function takeNotes(
   learnerContext: string,
   lessonText: string,
   boards: BoardT[],
+  taught: string | null,
 ): Promise<ClassNotes | null> {
-  const cfg = getModelConfig().little;
   const exchange = [
-    `Student: ${req.message}`,
-    `Akash Master: ${lessonText}`,
+    `The student wrote (this is all the student did):\n${req.message}`,
+    `Akash Master then taught:\n${lessonText}`,
     boards.length ? `Boards drawn: ${boards.map((b) => b.title).join("; ")}` : "",
   ]
     .filter(Boolean)
     .join("\n\n");
-  const response = await getClient().beta.messages.parse({
-    model: cfg.model,
-    max_tokens: cfg.maxTokens,
-    output_config: { effort: cfg.effort, format: betaZodOutputFormat(ClassNotes) },
-    system: systemBlocks(LITTLE_MASTER_NOTES_PROMPT, learnerContext),
+  const draft = await getAI().json({
+    role: "little",
+    system: [LITTLE_MASTER_NOTES_PROMPT, learnerContext],
     messages: [{ role: "user", content: exchange }],
-    ...fallbackParams(),
+    name: "class_notes",
+    schema: NotesDraft,
   });
-  if (response.stop_reason === "refusal") return null;
-  return response.parsed_output ?? null;
+  return draft && checkNotes(draft, req, taught);
 }
 
 /** One classroom turn: route, teach, take notes. */
 export async function* runClassroomTurn(req: GuideRequest, signal: AbortSignal): AsyncGenerator<GuideEvent> {
-  const learnerContext = buildLearnerContext(req.profile, req.memories);
+  const profile = getAIStatus().testMode ? withoutPersonalDetails(req.profile) : req.profile;
+  const learnerContext = buildLearnerContext(profile, req.memories);
 
   let decision: RouterDecision | null = null;
   try {
     decision = await route(req, learnerContext);
   } catch (err) {
-    if (err instanceof Anthropic.AuthenticationError) throw err;
+    const kind = aiErrorKind(err);
+    // With a picture attached the lesson would fail the same way, so say so at once.
+    if (kind === "auth" || (kind === "unavailable" && (req.image || req.pdf))) throw err;
     console.error("Little Master routing failed; sending to Akash Master", err);
   }
 
@@ -257,7 +285,7 @@ export async function* runClassroomTurn(req: GuideRequest, signal: AbortSignal):
 
   if (signal.aborted || !lesson.text) return;
   try {
-    const notes = await takeNotes(req, learnerContext, lesson.text, lesson.boards);
+    const notes = await takeNotes(req, learnerContext, lesson.text, lesson.boards, decision?.briefing?.topic ?? null);
     if (notes) yield { type: "notes", notes };
   } catch (err) {
     console.error("Class notes failed", err);

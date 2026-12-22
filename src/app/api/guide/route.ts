@@ -1,7 +1,6 @@
-import Anthropic from "@anthropic-ai/sdk";
-import { getFairUseDailyLimit, isDemoMode } from "@/lib/config";
+import { aiErrorKind } from "@/lib/ai";
+import { getAIStatus, getFairUseDailyLimit } from "@/lib/config";
 import { encodeEvent, type GuideEvent } from "@/lib/events";
-import { runDemoTurn } from "@/lib/personas/demo";
 import { runClassroomTurn } from "@/lib/personas/mediator";
 import { GuideRequest, type ClassNotes } from "@/lib/schemas";
 import { countTodayTurns, loadMemories, loadProfile, saveTurn } from "@/lib/supabase/store";
@@ -23,6 +22,10 @@ export async function POST(request: Request) {
     return Response.json({ error: "Invalid request.", issues: parsed.error.issues.slice(0, 5) }, { status: 400 });
   }
   const req = parsed.data;
+  const ai = getAIStatus();
+  if (!ai.connected) {
+    return Response.json({ error: `The teachers aren't connected yet. ${ai.message}`, code: "not_connected" }, { status: 503 });
+  }
 
   // Signed-in students: identity is verified on the server and their data comes from the database, not the client.
   const { supabase, userId } = await getVerifiedUser();
@@ -39,7 +42,6 @@ export async function POST(request: Request) {
     }
   }
 
-  const demo = isDemoMode();
   const encoder = new TextEncoder();
   const abort = new AbortController();
   request.signal.addEventListener("abort", () => abort.abort());
@@ -52,7 +54,7 @@ export async function POST(request: Request) {
       const boards: Board[] = [];
       let notes: ClassNotes | null = null;
       try {
-        const turn = demo ? runDemoTurn(req, abort.signal) : runClassroomTurn(req, abort.signal);
+        const turn = runClassroomTurn(req, abort.signal);
         for await (const event of turn) {
           if (event.type === "little_master") littleText = littleText ? `${littleText}\n${event.text}` : event.text;
           if (event.type === "board") boards.push(event.board);
@@ -79,7 +81,8 @@ export async function POST(request: Request) {
       } catch (err) {
         if (!abort.signal.aborted) {
           console.error("Classroom turn failed", err);
-          send({ type: "error", message: friendlyError(err) });
+          const pictures = Boolean(req.image || req.pdf) && aiErrorKind(err) === "unavailable";
+          send({ type: "error", message: friendlyError(err), ...(pictures ? { code: "pictures" as const } : {}) });
         }
       } finally {
         try {
@@ -100,14 +103,19 @@ export async function POST(request: Request) {
       "Content-Type": "application/x-ndjson; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Accel-Buffering": "no",
-      "X-Mastermosai-Demo": demo ? "1" : "0",
     },
   });
 }
 
 function friendlyError(err: unknown): string {
-  if (err instanceof Anthropic.RateLimitError) return "The classroom is very busy right now. Please try again in a minute.";
-  if (err instanceof Anthropic.AuthenticationError) return "The teachers aren't connected yet (API key problem). Please tell the Mastermosai team.";
-  if (err instanceof Anthropic.APIError && (err.status ?? 0) >= 500) return "Akash Master stepped out for a moment. Please try again.";
-  return "Something went wrong in class. Please try again.";
+  switch (aiErrorKind(err)) {
+    case "busy":
+      return "The classroom is very busy right now. Please try again in a minute.";
+    case "auth":
+      return "The teachers can't connect: the API key was rejected or has no access to this model. Please tell the Mastermosai team.";
+    case "unavailable":
+      return "Akash Master stepped out for a moment. Please try again.";
+    default:
+      return "Something went wrong in class. Please try again.";
+  }
 }

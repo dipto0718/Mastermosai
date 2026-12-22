@@ -7,11 +7,14 @@ export type GuideEvent =
   | { type: "handover"; briefing: NonNullable<RouterDecision["briefing"]> }
   | { type: "akash_start" }
   | { type: "akash_delta"; text: string }
-  | { type: "board"; board: Board }
+  | { type: "board_live"; id: string; board: Board }
+  | { type: "board"; id: string; board: Board }
+  | { type: "board_discard"; id: string }
   | { type: "akash_end"; text: string; boardTitles: string[] }
   | { type: "notes"; notes: ClassNotes }
   | { type: "saved"; conversationId: string }
-  | { type: "error"; message: string }
+  /** `pictures`: the AI can't open images or PDFs right now, so the app should read them itself. */
+  | { type: "error"; message: string; code?: "pictures" }
   | { type: "done" };
 
 export function encodeEvent(e: GuideEvent): string {

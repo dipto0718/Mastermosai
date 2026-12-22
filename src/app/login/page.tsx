@@ -1,21 +1,30 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useIsClient } from "@/lib/use-is-client";
 import { Logo } from "@/components/Persona";
 import { safeNextPath } from "@/lib/safe-redirect";
 import { createSupabaseBrowserClient, isSupabaseEnabled } from "@/lib/supabase/client";
 
 export default function LoginPage() {
-  return useIsClient() ? <Login /> : <div className="flex-1" aria-busy="true" />;
+  return (
+    <Suspense fallback={<div className="flex-1" aria-busy="true" />}>
+      <LoginGate />
+    </Suspense>
+  );
 }
 
-function Login() {
-  const [params] = useState(() => new URLSearchParams(window.location.search));
-  const next = safeNextPath(params.get("next"));
+function LoginGate() {
+  const params = useSearchParams();
+  const isClient = useIsClient();
+  return isClient ? <Login next={safeNextPath(params.get("next"))} failed={Boolean(params.get("error"))} /> : <div className="flex-1" aria-busy="true" />;
+}
+
+function Login({ next, failed }: { next: string; failed: boolean }) {
   const [email, setEmail] = useState("");
-  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">(() => (params.get("error") ? "error" : "idle"));
-  const [message, setMessage] = useState(() => (params.get("error") ? "Sign-in didn't complete. Please try again." : ""));
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">(failed ? "error" : "idle");
+  const [message, setMessage] = useState(failed ? "Sign-in didn't complete. Please try again." : "");
   const enabled = isSupabaseEnabled();
 
   const redirectTo = () => `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`;

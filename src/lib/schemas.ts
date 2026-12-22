@@ -107,6 +107,26 @@ export const ClassNotes = z.object({
 });
 export type ClassNotes = z.infer<typeof ClassNotes>;
 
+/** What Little Master writes first: every claim about the student comes with the student's own words, so it can be checked. */
+export const NotesDraft = z.object({
+  subject: z.string().describe("The school subject of this lesson, in English"),
+  summary: z.string().describe("One line saying what the lesson covered, not what the student achieved"),
+  memories: z
+    .array(
+      z.object({
+        kind: MemoryKind,
+        subject: z.string(),
+        topic: z.string(),
+        fact: z.string(),
+        confidence: z.number().min(0).max(1),
+        evidence: z.string().describe("The exact words copied from the student's message that show this"),
+        studentDidWork: z.boolean().describe("True only if the student gave an answer or showed working, false if they only asked"),
+      }),
+    )
+    .max(3),
+});
+export type NotesDraft = z.infer<typeof NotesDraft>;
+
 export const Speaker = z.enum(["student", "little_master", "akash_master"]);
 export type Speaker = z.infer<typeof Speaker>;
 
@@ -119,6 +139,10 @@ export const ChatTurn = z.object({
 export type ChatTurn = z.infer<typeof ChatTurn>;
 
 const IMAGE_DATA_URL = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+const PDF_DATA_URL = /^data:application\/pdf;base64,[A-Za-z0-9+/=]+$/;
+/** About 3 MB of PDF once base64-encoded; keeps requests under hosting body limits. */
+export const MAX_PDF_DATA_URL = 4_200_000;
+export const MAX_PDF_PAGES = 5;
 
 /** Body of POST /api/guide. */
 export const GuideRequest = z.object({
@@ -133,6 +157,64 @@ export const GuideRequest = z.object({
     .regex(IMAGE_DATA_URL, "image must be a base64 PNG, JPEG or WebP data URL")
     .nullable()
     .default(null),
+  /** An uploaded problem sheet as a PDF. */
+  pdf: z
+    .object({
+      name: z.string().max(200),
+      dataUrl: z.string().max(MAX_PDF_DATA_URL).regex(PDF_DATA_URL, "pdf must be a base64 PDF data URL"),
+      /** The pages as images, sent only when the connected AI can't read PDFs. */
+      pages: z.array(z.string().max(1_500_000).regex(IMAGE_DATA_URL)).max(MAX_PDF_PAGES).default([]),
+    })
+    .nullable()
+    .default(null),
+  /** Where the image came from: a drawing on the student canvas or an uploaded photo of a problem. */
+  imageSource: z.enum(["canvas", "upload"]).default("canvas"),
   conversationId: z.string().uuid().nullable().default(null),
 });
 export type GuideRequest = z.infer<typeof GuideRequest>;
+
+/* ---------- Study planner ---------- */
+
+export const TASK_KINDS = ["learn", "practice", "revise", "test", "rest"] as const;
+export const PlanTask = z.object({
+  id: z.string().describe("Short unique id like d1t2"),
+  subject: z.string(),
+  topic: z.string(),
+  minutes: z.number().min(5).max(240).describe("Whole minutes"),
+  kind: z.enum(TASK_KINDS),
+  ask: z.string().describe("The question the student can ask Akash Master to start this task, in their language"),
+});
+export type PlanTask = z.infer<typeof PlanTask>;
+
+export const PlanDay = z.object({
+  date: z.string().describe("YYYY-MM-DD"),
+  focus: z.string().describe("A few words: the day's theme"),
+  tasks: z.array(PlanTask).max(6),
+});
+export type PlanDay = z.infer<typeof PlanDay>;
+
+export const StudyPlan = z.object({
+  summary: z.string().describe("Two or three encouraging sentences from Little Master explaining the plan"),
+  days: z.array(PlanDay).min(1).max(14),
+  milestones: z
+    .array(z.object({ date: z.string().describe("YYYY-MM-DD"), goal: z.string() }))
+    .max(8)
+    .describe("Checkpoints until the exam or the end of the plan"),
+});
+export type StudyPlan = z.infer<typeof StudyPlan>;
+
+export const PlanRequest = z.object({
+  today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  days: z.union([z.literal(7), z.literal(14)]).default(7),
+  focus: z.string().trim().max(500).default(""),
+  profile: LearnerProfile.nullable().default(null),
+  memories: z.array(LearnerMemory).max(200).default([]),
+});
+export type PlanRequest = z.infer<typeof PlanRequest>;
+
+export const SavedPlan = z.object({
+  plan: StudyPlan,
+  done: z.array(z.string().max(40)).max(200).default([]),
+  createdAt: z.string(),
+});
+export type SavedPlan = z.infer<typeof SavedPlan>;

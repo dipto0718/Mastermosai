@@ -15,6 +15,11 @@ export function selectMemories(memories: LearnerMemory[]): LearnerMemory[] {
     .slice(0, MAX_MEMORIES);
 }
 
+/** For test services that must not receive personal data: the lesson needs the level and subjects, not who it is. */
+export function withoutPersonalDetails(profile: LearnerProfile | null): LearnerProfile | null {
+  return profile && { ...profile, name: "", institution: "" };
+}
+
 /** The second, cacheable system block: who this learner is. */
 export function buildLearnerContext(profile: LearnerProfile | null, memories: LearnerMemory[]): string {
   const lines: string[] = ["# Learner context"];
@@ -22,7 +27,7 @@ export function buildLearnerContext(profile: LearnerProfile | null, memories: Le
     lines.push("A guest who has not finished onboarding. Preferred language unknown: follow how they write.");
   } else {
     lines.push(
-      `Name: ${profile.name}`,
+      profile.name ? `Name: ${profile.name}` : "Name: not given, so don't call the student by any name",
       `Level: ${profile.level}${profile.course ? `, ${profile.course}` : ""}${profile.institution ? ` (${profile.institution})` : ""}`,
       `Preferred language: ${profile.language}`,
       `Learning style: ${profile.learningStyle.replace(/_/g, " ")}`,

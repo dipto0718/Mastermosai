@@ -242,6 +242,8 @@ function Classroom({ initialAsk }: { initialAsk: string }) {
         handleEvent({ type: "error", message: "the connection dropped. Please try again." }, boardCount);
       }
     } finally {
+      // A lesson that failed or was stopped before it began leaves no empty bubble behind.
+      setTurns((ts) => ts.filter((t) => t.speaker !== "akash_master" || t.text.trim() || t.boards?.length));
       setBusy(false);
       abortRef.current = null;
       liveIdRef.current = null;

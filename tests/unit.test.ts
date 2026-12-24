@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { normaliseDisplayMath } from "@/components/Markdown";
+import katex from "katex";
 import { smoothPath } from "@/components/whiteboard/BoardCanvas";
 import { decodeEvents, encodeEvent } from "@/lib/events";
 import { parseExpression, plotGraph } from "@/lib/graph";
 import { buildLearnerContext, historyToMessages } from "@/lib/learner-context";
+import { cleanLatex, normaliseMaths } from "@/lib/latex";
 import { checkNotes, mergeMemories } from "@/lib/memory";
 import { PYTHAGORAS_BOARD } from "@/lib/sample-board";
 import { safeNextPath } from "@/lib/safe-redirect";
@@ -124,7 +125,25 @@ describe("request validation and helpers", () => {
   });
 
   it("puts one-line display equations on their own lines", () => {
-    expect(normaliseDisplayMath("So $$a^2+b^2=c^2$$ holds")).toContain("\n$$\na^2+b^2=c^2\n$$\n");
+    expect(normaliseMaths("So $$a^2+b^2=c^2$$ holds")).toContain("\n$$\na^2+b^2=c^2\n$$\n");
+  });
+
+  it("shows formulas that arrive with doubled backslashes or a bare percent sign", () => {
+    // Taken from a real lesson that showed "ParseError" to the student.
+    const real = String.raw`\\text{Profit \\%} = \\frac{120}{800} \\times 100 = 15\\%`.replace(/\\\\/g, "\\\\");
+    const cleaned = cleanLatex(real);
+    expect(() => katex.renderToString(real)).toThrow();
+    expect(() => katex.renderToString(cleaned)).not.toThrow();
+    expect(cleaned).toBe(String.raw`\text{Profit \%} = \frac{120}{800} \times 100 = 15\%`);
+    expect(cleanLatex("15%")).toBe(String.raw`15\%`);
+  });
+  it("leaves correct LaTeX and code alone", () => {
+    for (const ok of [String.raw`\frac{1}{2} \times 15\%`, String.raw`\begin{aligned} a &= b \\ c &= d \end{aligned}`, "x^2 - 4"]) expect(cleanLatex(ok)).toBe(ok);
+    const code = "```python\nprint('$$5% off$$')\n``` and `a \\\\times b`";
+    expect(normaliseMaths(code)).toBe(code);
+  });
+  it("accepts the other common way of marking maths", () => {
+    expect(normaliseMaths(String.raw`so \(x > 2\) and \[y = 3\]`)).toMatch(/so \$x > 2\$ and\s+\$\$\ny = 3\n\$\$/);
   });
 });
 

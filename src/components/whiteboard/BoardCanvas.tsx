@@ -3,6 +3,7 @@ import katex from "katex";
 import { memo, useMemo } from "react";
 import { placeFigure } from "@/lib/figures";
 import { plotGraph } from "@/lib/graph";
+import { cleanLatex } from "@/lib/latex";
 import { BOARD_HEIGHT, BOARD_WIDTH, CHALK_HEX, type BoardElement, type BoardStep, type ChalkColour } from "@/lib/whiteboard";
 
 /** Catmull-Rom spline through the points, as SVG cubic Béziers. */
@@ -40,7 +41,7 @@ function Arrowhead({ id, color }: { id: string; color: ChalkColour }) {
 function MathLabel({ x, y, latex, size, color, delay, animate }: { x: number; y: number; latex: string; size: number; color: ChalkColour; delay: number; animate: boolean }) {
   const html = useMemo(() => {
     try {
-      return katex.renderToString(latex, { throwOnError: false, displayMode: false, output: "html" });
+      return katex.renderToString(cleanLatex(latex), { throwOnError: false, strict: false, displayMode: false, output: "html" });
     } catch {
       return latex;
     }

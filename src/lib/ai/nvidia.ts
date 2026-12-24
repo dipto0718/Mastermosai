@@ -137,7 +137,7 @@ function toolInstructions(tools: ToolSpec[]): string {
     "Use a tool by writing one block in your reply, exactly like this, as plain text with no code fence around it:",
     `<tool name="${tools[0].name}">\n{ ...one JSON object that fits the tool's schema... }\n${CLOSE}`,
     "Stop right after the closing tag. You will be told the result, and then you continue your reply. Never mention the block or its tags to the student.",
-    "The JSON must be valid. Write every LaTeX backslash twice, for example \"\\\\frac{1}{2}\".",
+    "The JSON must be valid. Inside the block, and only there, write every LaTeX backslash twice; in the rest of your reply write LaTeX normally, with single backslashes. In the block, for example \"\\\\frac{1}{2}\".",
     ...tools.map((t) => `### ${t.name}\n${t.description}\nJSON schema:\n${JSON.stringify(simplifySchema(t.schema))}`),
   ].join("\n\n");
 }

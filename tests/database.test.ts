@@ -27,16 +27,18 @@ async function say(user: string, conversation: string, speaker = "student"): Pro
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
-    create role authenticated; create role anon;
+    create role authenticated; create role anon; create role service_role bypassrls;
     create schema auth;
     create table auth.users (id uuid primary key, raw_user_meta_data jsonb not null default '{}');
     create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
     grant usage on schema auth to authenticated, anon;
+    grant usage on schema public to service_role;
   `);
   // PGlite has gen_random_uuid built in, which is all the schema uses pgcrypto for.
   const first = fs.readFileSync("supabase/migrations/0001_init.sql", "utf8").replace(/create extension if not exists pgcrypto;/, "");
   await db.exec(first);
   await db.exec(fs.readFileSync("supabase/migrations/0002_study_plans.sql", "utf8"));
+  await db.exec(fs.readFileSync("supabase/migrations/0003_rate_limits.sql", "utf8"));
   await db.query("insert into auth.users (id, raw_user_meta_data) values ($1, '{\"full_name\":\"Riya\"}'), ($2, '{}')", [RIYA, ARJUN]);
 }, 60_000);
 
@@ -51,7 +53,7 @@ describe("database setup", () => {
     );
     expect(rows).toEqual([]);
     const { rows: count } = await db.query<{ n: number }>("select count(*)::int n from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r'");
-    expect(count[0].n).toBe(11);
+    expect(count[0].n).toBe(12);
   });
 
   it("shows each student only their own rows", async () => {
@@ -93,6 +95,24 @@ describe("database setup", () => {
         return tx.query("select * from profiles");
       }),
     ).rejects.toThrow(/permission denied/);
+  });
+
+  it("counts turns for the server, and starts again when the time is up", async () => {
+    const take = (cost = 1) =>
+      db.transaction(async (tx) => {
+        await tx.exec("set local role service_role");
+        return (await tx.query<{ allowed: boolean; retry_after: number }>("select * from take_turn('guest:x', 3, 60, $1)", [cost])).rows[0];
+      });
+    expect(await take(2)).toEqual({ allowed: true, retry_after: 60 });
+    expect((await take()).allowed).toBe(true);
+    expect((await take()).allowed).toBe(false);
+    await db.query("update rate_limits set ends_at = now() - interval '1 second'");
+    expect((await take()).allowed).toBe(true);
+  });
+
+  it("keeps students and visitors away from the turn counter", async () => {
+    await expect(as(RIYA, "select * from take_turn('user:someone-else', 1, 60, 1000)")).rejects.toThrow(/permission denied/);
+    await expect(as(RIYA, "select * from rate_limits")).rejects.toThrow(/permission denied/);
   });
 
   it("removes everything when an account is deleted", async () => {

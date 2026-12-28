@@ -62,14 +62,29 @@ Persona prompts carry no per-student data, so they cache across students; the le
 - `src/lib/read-attachment.ts`: reads photos and PDFs in the browser when the AI can't
 - `src/components/whiteboard/`: teacher board player, student canvas
 - `src/app/`: landing, `/onboarding`, `/classroom`, `/planner`, `/login`, API routes (`/api/guide`, `/api/plan`, `/api/profile`, `/api/status`), `/auth/callback`
-- `supabase/migrations/`: eleven tables, Row Level Security on all, ownership triggers
+- `supabase/migrations/`: twelve tables, Row Level Security on all, ownership triggers
 
 ## Supabase setup
 
-Create a project, run `supabase/migrations/0001_init.sql` then `0002_study_plans.sql`, enable Google and email (magic link) providers, add `http://localhost:3000/auth/callback` (and your production URL) to the redirect allow-list, then set the two `NEXT_PUBLIC_SUPABASE_*` variables.
+Create a project, run the files in `supabase/migrations/` in order, enable Google and email (magic link) providers, add `http://localhost:3000/auth/callback` (and your production URL) to the redirect allow-list, then set the two `NEXT_PUBLIC_SUPABASE_*` variables.
+
+## Keeping it safe and steady
+
+- **Rate limits** (`src/lib/rate-limit.ts`): a student may ask 10 questions a minute and 200 a day; guests are counted by network address, with three times the room because a school shares one. `RATE_LIMIT_WHOLE_SITE_PER_DAY` caps what a day can cost. Each server counts in memory; with `SUPABASE_SECRET_KEY` and migration `0003` they share one count. Addresses are scrambled before they are used.
+- **Time limits** (`src/lib/time-limits.ts`): a whole lesson, each short answer, silence in the middle of a lesson, and every database call.
+- **Security headers** (`next.config.ts`): a content security policy, no framing, HTTPS only, and no camera, microphone or location. Requests from other websites are refused.
+- **Logs** (`src/lib/log.ts`): one JSON line per event. `turn` has the waiting times (`firstReplyMs`, `firstChalkMs`, `totalMs`) and how the lesson ended. Never log what a student wrote.
+
+## Going live on Vercel
+
+1. In Vercel, import this repository. It needs no build settings.
+2. Add the environment variables: `AI_PROVIDER=claude` and `ANTHROPIC_API_KEY`. The teachers run on Claude Opus 5.5 unless `AKASH_MASTER_MODEL`, `LITTLE_MASTER_MODEL` or `PLANNER_MODEL` say otherwise. NVIDIA's free key does not work on a live site.
+3. Set `RATE_LIMIT_WHOLE_SITE_PER_DAY`, and a monthly spending limit in the Claude Console, before sharing the link.
+4. Optional, for accounts: the two `NEXT_PUBLIC_SUPABASE_*` variables and `SUPABASE_SECRET_KEY`, after running all the migrations. Add `https://<your site>/auth/callback` to the redirect allow-list in Supabase.
+5. Deploy. Every push to `main` then updates the site by itself.
 
 ## Still to do before a public launch
 
 - Akash Master's personal touches (his sayings, values, story) in `src/lib/personas/prompts.ts`
-- Per-IP rate limiting, privacy policy, parental consent for under-18s
+- A privacy policy, and parental consent for under-18s
 - First live run with a real API key; check `cache_read_input_tokens` once live

@@ -2,6 +2,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { getAIStatus } from "../config";
+import { WentSilent } from "../time-limits";
 import { claudeProvider } from "./claude";
 import { nvidiaProvider } from "./nvidia";
 import type { AIProvider } from "./types";
@@ -14,6 +15,7 @@ export type AIErrorKind = "busy" | "auth" | "unavailable" | "other";
 
 /** Sorts both providers' API errors into what the app needs to tell the student. */
 export function aiErrorKind(err: unknown): AIErrorKind {
+  if (err instanceof WentSilent) return "unavailable";
   const isApi = err instanceof Anthropic.APIError || err instanceof OpenAI.APIError;
   if (!isApi) return "other";
   const status = err.status ?? 0;

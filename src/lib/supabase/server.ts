@@ -2,12 +2,16 @@ import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { isSupabaseConfigured } from "../config";
+import { databaseFetch } from "../time-limits";
+import { COOKIE_OPTIONS } from "./cookies";
 
 /** Server-side Supabase client bound to the request's cookies. Null when Supabase isn't configured (guest mode only). */
 export async function createSupabaseServerClient() {
   if (!isSupabaseConfigured()) return null;
   const cookieStore = await cookies();
   return createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!, {
+    cookieOptions: COOKIE_OPTIONS,
+    global: { fetch: databaseFetch },
     cookies: {
       getAll() {
         return cookieStore.getAll();

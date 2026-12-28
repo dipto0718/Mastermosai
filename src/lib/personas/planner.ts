@@ -3,6 +3,7 @@ import { getAI } from "../ai";
 import { getAIStatus } from "../config";
 import { buildLearnerContext, withoutPersonalDetails } from "../learner-context";
 import { StudyPlan, type PlanRequest } from "../schemas";
+import { TIME_LIMITS, within } from "../time-limits";
 
 const PLANNER_PROMPT = `You are Little Master, the guide at Mastermosai, making a study plan for a student. Akash Master will teach each task in class.
 
@@ -35,7 +36,7 @@ export function normalisePlan(plan: StudyPlan, today: string, days: number): Stu
   };
 }
 
-export async function generatePlan(req: PlanRequest): Promise<StudyPlan | null> {
+export async function generatePlan(req: PlanRequest, stopped?: AbortSignal): Promise<StudyPlan | null> {
   const profile = getAIStatus().testMode ? withoutPersonalDetails(req.profile) : req.profile;
   const exam = req.profile?.exam;
   const ask = [
@@ -53,6 +54,7 @@ export async function generatePlan(req: PlanRequest): Promise<StudyPlan | null> 
     messages: [{ role: "user", content: ask }],
     name: "study_plan",
     schema: StudyPlan,
+    signal: within(TIME_LIMITS.plan, stopped),
   });
   return plan && normalisePlan(plan, req.today, req.days);
 }

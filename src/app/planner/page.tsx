@@ -3,6 +3,7 @@ import { ArrowRight, CalendarCheck, Check, Flag, RefreshCw } from "lucide-react"
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { AIStatusBanner, useAIStatus } from "@/components/AIStatusBanner";
+import { PlannerSkeleton } from "@/components/Skeletons";
 import { Logo, PersonaAvatar } from "@/components/Persona";
 import { guestStore } from "@/lib/guest-store";
 import type { LearnerProfile, PlanTask, SavedPlan } from "@/lib/schemas";
@@ -29,7 +30,7 @@ function formatDay(iso: string, today: string): string {
 }
 
 export default function PlannerPage() {
-  return useIsClient() ? <Planner /> : <div className="flex-1" aria-busy="true" />;
+  return useIsClient() ? <Planner /> : <PlannerSkeleton />;
 }
 
 function Planner() {

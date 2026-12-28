@@ -5,6 +5,7 @@ import type { ChatMessage, Part, ToolSpec, TurnEnd } from "../ai/types";
 import { getAIStatus } from "../config";
 import type { GuideEvent } from "../events";
 import { buildLearnerContext, historyToMessages, withoutPersonalDetails } from "../learner-context";
+import { log } from "../log";
 import { checkNotes } from "../memory";
 import { type Picture, pictureFor } from "../pictures";
 import { type ClassNotes, MODE_LABELS, NotesDraft, RouterDecision, type GuideRequest } from "../schemas";
@@ -17,6 +18,7 @@ import {
   WHITEBOARD_TOOL_SCHEMA,
   type Board as BoardT,
 } from "../whiteboard";
+import { TIME_LIMITS, within } from "../time-limits";
 import { AKASH_MASTER_PROMPT, LITTLE_MASTER_NOTES_PROMPT, LITTLE_MASTER_PROMPT } from "./prompts";
 
 const MAX_BOARD_ROUNDS = 4;
@@ -70,7 +72,7 @@ const DEFAULT_BRIEFING = (req: GuideRequest): NonNullable<RouterDecision["briefi
 });
 
 /** Step 1: Little Master routes the message. */
-async function route(req: GuideRequest, learnerContext: string): Promise<RouterDecision | null> {
+async function route(req: GuideRequest, learnerContext: string, signal: AbortSignal): Promise<RouterDecision | null> {
   const messages = baseMessages(req);
   if (req.mode) {
     messages.push({ role: "system", content: `The student picked the ${MODE_LABELS[req.mode]} teaching mode.` });
@@ -81,6 +83,7 @@ async function route(req: GuideRequest, learnerContext: string): Promise<RouterD
     messages,
     name: "router_decision",
     schema: RouterDecision,
+    signal: within(TIME_LIMITS.short, signal),
   });
   if (!decision) return null;
   if (decision.route === "akash_master" && !decision.briefing) return { ...decision, briefing: DEFAULT_BRIEFING(req) };
@@ -206,7 +209,7 @@ async function* teach(
           content: `Shown to the student: "${checked.board.title}" (${checked.board.steps.length} steps).${checked.dropped.length ? ` Left out, so don't refer to them: ${checked.dropped.join("; ")}.` : ""} Now explain it in the chat.`,
         });
       } else {
-        console.warn("Board sent back to be redrawn:", checked.error);
+        log("info", "board_redrawn", { reason: checked.error.slice(0, 200) });
         if (drawing.has(use.id)) yield { type: "board_discard", id: use.id };
         results.push({ id: use.id, isError: true, content: checked.error });
       }
@@ -227,6 +230,7 @@ async function takeNotes(
   lessonText: string,
   boards: BoardT[],
   taught: string | null,
+  signal: AbortSignal,
 ): Promise<ClassNotes | null> {
   const exchange = [
     `The student wrote (this is all the student did):\n${req.message}`,
@@ -241,23 +245,26 @@ async function takeNotes(
     messages: [{ role: "user", content: exchange }],
     name: "class_notes",
     schema: NotesDraft,
+    signal: within(TIME_LIMITS.short, signal),
   });
   return draft && checkNotes(draft, req, taught);
 }
 
 /** One classroom turn: route, teach, take notes. */
-export async function* runClassroomTurn(req: GuideRequest, signal: AbortSignal): AsyncGenerator<GuideEvent> {
+export async function* runClassroomTurn(req: GuideRequest, stopped: AbortSignal): AsyncGenerator<GuideEvent> {
+  const signal = within(TIME_LIMITS.turn, stopped);
   const profile = getAIStatus().testMode ? withoutPersonalDetails(req.profile) : req.profile;
   const learnerContext = buildLearnerContext(profile, req.memories);
 
   let decision: RouterDecision | null = null;
   try {
-    decision = await route(req, learnerContext);
+    decision = await route(req, learnerContext, signal);
   } catch (err) {
+    if (signal.aborted) throw err;
     const kind = aiErrorKind(err);
     // With a picture attached the lesson would fail the same way, so say so at once.
     if (kind === "auth" || (kind === "unavailable" && (req.image || req.pdf))) throw err;
-    console.error("Little Master routing failed; sending to Akash Master", err);
+    log("warn", "routing_failed", { kind }, err);
   }
 
   if (decision?.route === "little_master") {
@@ -285,9 +292,9 @@ export async function* runClassroomTurn(req: GuideRequest, signal: AbortSignal):
 
   if (signal.aborted || !lesson.text) return;
   try {
-    const notes = await takeNotes(req, learnerContext, lesson.text, lesson.boards, decision?.briefing?.topic ?? null);
+    const notes = await takeNotes(req, learnerContext, lesson.text, lesson.boards, decision?.briefing?.topic ?? null, signal);
     if (notes) yield { type: "notes", notes };
   } catch (err) {
-    console.error("Class notes failed", err);
+    log("warn", "notes_failed", {}, err);
   }
 }

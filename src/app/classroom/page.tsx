@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AIStatusBanner, useAIStatus } from "@/components/AIStatusBanner";
+import { ClassroomSkeleton } from "@/components/Skeletons";
 import { Markdown } from "@/components/Markdown";
 import { Logo, PERSONA, PersonaAvatar } from "@/components/Persona";
 import { StudentCanvas } from "@/components/whiteboard/StudentCanvas";
@@ -33,7 +34,7 @@ function suggestions(profile: LearnerProfile | null): string[] {
 
 export default function ClassroomPage() {
   return (
-    <Suspense fallback={<div className="flex-1" aria-busy="true" />}>
+    <Suspense fallback={<ClassroomSkeleton />}>
       <ClassroomGate />
     </Suspense>
   );
@@ -43,7 +44,7 @@ function ClassroomGate() {
   // A task from the study planner arrives as ?ask=...; it is prefilled, never sent automatically.
   const ask = useSearchParams().get("ask")?.slice(0, 2000) ?? "";
   // Guest data lives in this browser, so the classroom renders after hydration.
-  return useIsClient() ? <Classroom key={ask} initialAsk={ask} /> : <div className="flex-1" aria-busy="true" />;
+  return useIsClient() ? <Classroom key={ask} initialAsk={ask} /> : <ClassroomSkeleton />;
 }
 
 function Classroom({ initialAsk }: { initialAsk: string }) {

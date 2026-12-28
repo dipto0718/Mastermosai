@@ -4,12 +4,13 @@ import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useIsClient } from "@/lib/use-is-client";
 import { Logo } from "@/components/Persona";
+import { LoginSkeleton } from "@/components/Skeletons";
 import { safeNextPath } from "@/lib/safe-redirect";
 import { createSupabaseBrowserClient, isSupabaseEnabled } from "@/lib/supabase/client";
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="flex-1" aria-busy="true" />}>
+    <Suspense fallback={<LoginSkeleton />}>
       <LoginGate />
     </Suspense>
   );
@@ -18,7 +19,7 @@ export default function LoginPage() {
 function LoginGate() {
   const params = useSearchParams();
   const isClient = useIsClient();
-  return isClient ? <Login next={safeNextPath(params.get("next"))} failed={Boolean(params.get("error"))} /> : <div className="flex-1" aria-busy="true" />;
+  return isClient ? <Login next={safeNextPath(params.get("next"))} failed={Boolean(params.get("error"))} /> : <LoginSkeleton />;
 }
 
 function Login({ next, failed }: { next: string; failed: boolean }) {

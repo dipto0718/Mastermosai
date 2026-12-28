@@ -1,5 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { COOKIE_OPTIONS } from "./lib/supabase/cookies";
+import { databaseFetch } from "./lib/time-limits";
 
 /** Refreshes the Supabase session cookie on each request. A no-op when Supabase isn't configured. */
 export async function proxy(request: NextRequest) {
@@ -9,6 +11,8 @@ export async function proxy(request: NextRequest) {
 
   let response = NextResponse.next({ request });
   const supabase = createServerClient(url, key, {
+    cookieOptions: COOKIE_OPTIONS,
+    global: { fetch: databaseFetch },
     cookies: {
       getAll() {
         return request.cookies.getAll();

@@ -2,6 +2,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { getModelConfig } from "../config";
+import { nextWithin, TIME_LIMITS } from "../time-limits";
 import type { AIProvider, ChatMessage, Lesson, Part, StreamPart, TurnEnd } from "./types";
 
 type Msg = Anthropic.Beta.BetaMessageParam;
@@ -47,16 +48,19 @@ function toMessages(messages: ChatMessage[]): Msg[] {
 }
 
 export const claudeProvider: AIProvider = {
-  async json({ role, system, messages, schema }) {
+  async json({ role, system, messages, schema, signal }) {
     const cfg = getModelConfig()[role];
-    const response = await getClient().beta.messages.parse({
-      model: cfg.model,
-      max_tokens: cfg.maxTokens,
-      output_config: { effort: cfg.effort, format: betaZodOutputFormat(schema) },
-      system: systemBlocks(system),
-      messages: toMessages(messages),
-      ...fallbackParams(),
-    });
+    const response = await getClient().beta.messages.parse(
+      {
+        model: cfg.model,
+        max_tokens: cfg.maxTokens,
+        output_config: { effort: cfg.effort, format: betaZodOutputFormat(schema) },
+        system: systemBlocks(system),
+        messages: toMessages(messages),
+        ...fallbackParams(),
+      },
+      { signal },
+    );
     if (response.stop_reason === "refusal" || response.stop_reason === "max_tokens") return null;
     return response.parsed_output ?? null;
   },
@@ -88,7 +92,10 @@ export const claudeProvider: AIProvider = {
           { signal },
         );
         const open = new Map<number, { id: string; json: string }>();
-        for await (const event of stream) {
+        const events = stream[Symbol.asyncIterator]();
+        const next = () => nextWithin(events, TIME_LIMITS.silenceClaude, () => stream.abort());
+        for (let item = await next(); !item.done; item = await next()) {
+          const event = item.value;
           if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
             open.set(event.index, { id: event.content_block.id, json: "" });
           } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {

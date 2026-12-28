@@ -42,6 +42,7 @@ export interface AIProvider {
     messages: ChatMessage[];
     name: string;
     schema: z.ZodType<T>;
+    signal: AbortSignal;
   }): Promise<T | null>;
   startLesson(opts: {
     role: Role;

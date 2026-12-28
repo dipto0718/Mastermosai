@@ -14,6 +14,7 @@ let requests: Recorded[] = [];
 let failWith = 0;
 let badJsonFirst = false;
 let dropFirstStream = false;
+let stallFirstStream = false;
 let streams = 0;
 let server: http.Server;
 
@@ -66,6 +67,7 @@ beforeAll(async () => {
         res.write(chunk({ content: "Half a sen" }));
         return res.end();
       }
+      if (stallFirstStream && streams === 1) return void res.write(chunk({ content: "Half a sen" })); // and then nothing
       const toolRounds = JSON.stringify(body.messages).split("[Tool result").length - 1;
       if (toolRounds === 0) {
         return streamTool(res, {
@@ -95,6 +97,7 @@ beforeEach(() => {
   failWith = 0;
   badJsonFirst = false;
   dropFirstStream = false;
+  stallFirstStream = false;
   vi.stubEnv("AI_PROVIDER", "nvidia");
   vi.stubEnv("NVIDIA_API_KEY", "nvapi-test");
   vi.stubEnv("NVIDIA_BASE_URL", `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
@@ -213,6 +216,17 @@ describe("classroom on NVIDIA", () => {
     expect(aiErrorKind(err)).toBe("unavailable");
     expect(streams).toBe(0);
     expect(requests.every((r) => !r.body.stream)).toBe(true);
+  });
+
+  it("starts the round again when the teacher goes silent mid-sentence", async () => {
+    const { TIME_LIMITS } = await import("@/lib/time-limits");
+    const usual = TIME_LIMITS.silenceNvidia;
+    TIME_LIMITS.silenceNvidia = 150;
+    stallFirstStream = true;
+    const events = await run("Explain Pythagoras").finally(() => (TIME_LIMITS.silenceNvidia = usual));
+    const end = events.find((e) => e.type === "akash_end");
+    expect(end).toMatchObject({ text: expect.stringMatching(/^Watch the board\./) });
+    expect(JSON.stringify(end)).not.toContain("Half a sen");
   });
 
   it("holds back a tag split across chunks and leaves ordinary < signs alone", async () => {

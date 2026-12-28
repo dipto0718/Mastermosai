@@ -3,6 +3,7 @@ import { jsonrepair } from "jsonrepair";
 import OpenAI from "openai";
 import { z } from "zod";
 import { getNvidiaConfig } from "../config";
+import { nextWithin, TIME_LIMITS, within } from "../time-limits";
 import type { AIProvider, ChatMessage, Lesson, Part, Role, StreamPart, ToolSpec, ToolUse, TurnEnd } from "./types";
 
 type Msg = OpenAI.Chat.Completions.ChatCompletionMessageParam;
@@ -190,12 +191,12 @@ export class ToolTextParser {
 }
 
 export const nvidiaProvider: AIProvider = {
-  async json({ role, system, messages, name, schema }) {
+  async json({ role, system, messages, name, schema, signal }) {
     const jsonSchema = simplifySchema(z.toJSONSchema(schema)) as Record<string, unknown>;
     const history = toMessages(system, messages);
     // A second try covers the odd answer that doesn't fit the schema.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const ask = (signal?: AbortSignal) =>
+      const ask = (once: AbortSignal) =>
         getClient().chat.completions.create(
           {
             model: getNvidiaConfig().model,
@@ -206,10 +207,10 @@ export const nvidiaProvider: AIProvider = {
             response_format: { type: "json_schema", json_schema: { name, strict: true, schema: jsonSchema } },
             messages: history,
           },
-          { signal },
+          { signal: once },
         );
       // A study plan is long and slow by nature; everything else should answer within seconds.
-      const response = role === "planner" ? await ask() : await firstToAnswer(ask, PATIENCE);
+      const response = role === "planner" ? await ask(signal) : await firstToAnswer(ask, PATIENCE, signal);
       const parsed = schema.safeParse(extractJson(response.choices[0]?.message?.content ?? ""));
       if (parsed.success) return parsed.data;
     }
@@ -237,16 +238,17 @@ export const nvidiaProvider: AIProvider = {
           const chunks = stream[Symbol.asyncIterator]();
           let first = await chunks.next();
           while (!first.done && !first.value.choices[0]?.delta.content && !first.value.choices[0]?.finish_reason) first = await chunks.next();
-          return { chunks, first };
+          return { chunks, first, stop: () => stream.controller.abort() };
         };
         // With thinking switched on, a long silence is normal.
-        const patience = getNvidiaConfig().reasoning[role] === "none" ? PATIENCE : 10 * PATIENCE;
-        const { chunks, first } = await firstToAnswer(open, patience, signal);
+        const quick = getNvidiaConfig().reasoning[role] === "none";
+        const silence = quick ? TIME_LIMITS.silenceNvidia : TIME_LIMITS.silenceClaude;
+        const { chunks, first, stop } = await firstToAnswer(open, quick ? PATIENCE : 10 * PATIENCE, within(2 * silence, signal));
 
         const parser = new ToolTextParser();
         let written = "";
         let finish: string | null = null;
-        for (let next = first; !next.done; next = await chunks.next()) {
+        for (let next = first; !next.done; next = await nextWithin(chunks, silence, stop)) {
           const chunk = next.value;
           const choice = chunk.choices[0];
           if (!choice) continue;

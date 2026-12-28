@@ -1,4 +1,6 @@
 import { LearnerProfile } from "@/lib/schemas";
+import { notFromThisApp } from "@/lib/guard";
+import { log } from "@/lib/log";
 import { getVerifiedUser } from "@/lib/supabase/server";
 import { loadMemories, loadProfile, saveProfile } from "@/lib/supabase/store";
 
@@ -12,6 +14,8 @@ export async function GET() {
 
 /** Save the signed-in learner's profile. */
 export async function PUT(request: Request) {
+  const refused = notFromThisApp(request);
+  if (refused) return refused;
   const { supabase, userId } = await getVerifiedUser();
   if (!supabase || !userId) return Response.json({ error: "Not signed in." }, { status: 401 });
   let body: unknown;
@@ -25,7 +29,7 @@ export async function PUT(request: Request) {
   try {
     await saveProfile(supabase, userId, parsed.data);
   } catch (err) {
-    console.error("Saving profile failed", err);
+    log("error", "profile_save_failed", {}, err);
     return Response.json({ error: "Could not save your profile." }, { status: 500 });
   }
   return Response.json({ ok: true });

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Logo, PersonaAvatar } from "@/components/Persona";
+import { OnboardingSkeleton } from "@/components/Skeletons";
 import { guestStore } from "@/lib/guest-store";
 import { LearnerProfile, type Language } from "@/lib/schemas";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -67,7 +68,7 @@ const EMPTY: Draft = {
 const TOTAL = 9;
 
 export default function OnboardingPage() {
-  return useIsClient() ? <Onboarding /> : <div className="flex-1" aria-busy="true" />;
+  return useIsClient() ? <Onboarding /> : <OnboardingSkeleton />;
 }
 
 function initialDraft(): Draft {
